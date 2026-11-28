@@ -1,0 +1,31 @@
+{
+  "name": "karyaloop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "KaryaLoop — Voice-first, offline-first child growth entry prototype for Anganwadi workers (M0 Foundation)",
+  "type": "commonjs",
+  "scripts": {
+    "dev:server": "npm run build:server && node dist-server/index.js --dev",
+    "dev:client": "vite --port 5173 --strictPort",
+    "build": "vite build",
+    "build:server": "tsc -p tsconfig.server.json",
+    "start": "node dist-server/index.js --prod",
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/tests/m1.entryPipeline.test.js && vitest run",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.test.json --noEmit && tsc -p tsconfig.vitest.json --noEmit"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^20.17.9",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.6.3",
+    "vite": "^6.4.6",
+    "vitest": "^4.1.12"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "strict": true,
+    "noEmit": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": [
+    "src/types/**/*.ts",
+    "src/utils/**/*.ts",
+    "src/parser/**/*.ts",
+    "src/voice/**/*.ts",
+    "src/state/**/*.ts",
+    "tests/m2.*.test.ts",
+    "tests/m3.*.test.ts",
+    "vitest.config.mts"
+  ]
+}

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-server/
+dist-test/
+coverage/
+.vite/
+.vitest-result*
+data/*.json
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db

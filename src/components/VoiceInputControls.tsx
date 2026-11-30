@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { AppUiTranslations } from '../i18n/translations';
 import type { AppLanguage, VoiceCaptureStatus } from '../types/growth';
 import {
   detectVoiceSupport,
@@ -6,11 +7,17 @@ import {
   VOICE_LOCALE_LABELS,
   type VoiceSessionHandle
 } from '../voice/speechController';
+import {
+  subscribeAudioCaptureBusy,
+  subscribeDictationAbort
+} from '../voice/speechSynthesis';
 
 interface VoiceInputControlsProps {
   language: AppLanguage;
   draftId: string;
   browserOnline: boolean;
+  disabled?: boolean;
+  t: AppUiTranslations['voice'];
   onFinalVoiceTranscript: (spokenTranscript: string) => void;
 }
 
@@ -18,6 +25,8 @@ export function VoiceInputControls({
   language,
   draftId,
   browserOnline,
+  disabled = false,
+  t,
   onFinalVoiceTranscript
 }: VoiceInputControlsProps) {
   const support = useMemo(() => detectVoiceSupport(), []);
@@ -26,6 +35,7 @@ export function VoiceInputControls({
   );
   const [interimText, setInterimText] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(() => support.reason);
+  const [audioBusyReason, setAudioBusyReason] = useState<string | null>(null);
 
   const sessionRef = useRef<VoiceSessionHandle | null>(null);
   const startLockRef = useRef(false);
@@ -43,6 +53,21 @@ export function VoiceInputControls({
     startLockRef.current = false;
     setInterimText('');
   }, []);
+
+  // Half-duplex coordination: abort M3 dictation cleanly before M4 read-back speaks
+  useEffect(() => {
+    const unsubAbort = subscribeDictationAbort(() => {
+      abortActiveSession();
+      setStatus(support.supported ? 'idle' : 'unsupported');
+    });
+    const unsubBusy = subscribeAudioCaptureBusy((reason) => {
+      setAudioBusyReason(reason);
+    });
+    return () => {
+      unsubAbort();
+      unsubBusy();
+    };
+  }, [abortActiveSession, support.supported]);
 
   // Abort active mic when language switches, draft resets, or component unmounts
   useEffect(() => {
@@ -66,7 +91,7 @@ export function VoiceInputControls({
       return;
     }
 
-    if (startLockRef.current || status === 'stopping') {
+    if (startLockRef.current || status === 'stopping' || audioBusyReason || disabled) {
       return;
     }
 
@@ -74,9 +99,12 @@ export function VoiceInputControls({
     setErrorMessage(null);
     setInterimText('');
 
+    let terminatedSync = false;
     const handle = startSpeechSession(support.constructor, language, {
       onStatusChange: (nextStatus) => {
-        setStatus(nextStatus);
+        setStatus((prev) =>
+          prev === 'listening' && nextStatus === 'starting' ? 'listening' : nextStatus
+        );
         if (
           nextStatus === 'idle' ||
           nextStatus === 'error' ||
@@ -94,6 +122,7 @@ export function VoiceInputControls({
         onFinalRef.current(finalChunk);
       },
       onError: (details) => {
+        terminatedSync = true;
         setStatus(details.status);
         setErrorMessage(details.message);
         startLockRef.current = false;
@@ -101,7 +130,9 @@ export function VoiceInputControls({
       }
     });
 
-    sessionRef.current = handle;
+    if (!terminatedSync) {
+      sessionRef.current = handle;
+    }
   };
 
   const isListening = status === 'listening';
@@ -110,18 +141,18 @@ export function VoiceInputControls({
 
   const statusText =
     status === 'listening'
-      ? `Listening in ${localeLabel}...`
+      ? `${t.statusListening} (${localeLabel})...`
       : status === 'starting'
-        ? `Starting mic (${localeLabel})...`
+        ? `${t.statusStarting} (${localeLabel})...`
         : status === 'stopping'
-          ? 'Finishing speech capture...'
+          ? t.statusStopping
           : status === 'permission_denied'
-            ? 'Microphone permission denied'
+            ? t.statusDenied
             : status === 'error'
-              ? 'Voice capture stopped with an issue'
+              ? t.statusError
               : status === 'unsupported'
-                ? 'Browser SpeechRecognition unsupported'
-                : `Ready (${localeLabel})`;
+                ? t.statusUnsupported
+                : `${t.statusReady} (${localeLabel})`;
 
   return (
     <div className="voice-controls-box">
@@ -129,17 +160,19 @@ export function VoiceInputControls({
         <button
           type="button"
           className={`mic-btn ${isListening ? 'mic-btn-active' : ''}`}
-          disabled={!support.supported || status === 'stopping'}
+          disabled={
+            disabled || !support.supported || status === 'stopping' || Boolean(audioBusyReason)
+          }
           aria-pressed={isListening}
           onClick={handleToggleMic}
         >
           {isListening
-            ? `Stop Mic (${localeLabel})`
+            ? `${t.stopMic} (${localeLabel})`
             : status === 'starting'
-              ? 'Starting Mic...'
+              ? t.startingMic
               : status === 'stopping'
-                ? 'Stopping Mic...'
-                : `Start Mic (${localeLabel})`}
+                ? t.stoppingMic
+                : `${t.startMic} (${localeLabel})`}
         </button>
 
         <span
@@ -158,22 +191,25 @@ export function VoiceInputControls({
       </div>
 
       <p className="voice-privacy-note">
-        <strong>Privacy &amp; Network Note:</strong> KaryaLoop does not record or upload audio.
-        Browser Web Speech recognition may stream microphone audio to your browser vendor&apos;s
-        cloud service and usually requires internet (unlike local <code>/api/health</code>).{' '}
-        {!isBusyTransition && 'Typed input and sample transcripts remain available offline.'}
+        <strong>{t.privacyPrefix}</strong> {t.privacyBody}{' '}
+        {!isBusyTransition && t.privacyOfflineFallback}
       </p>
+
+      {audioBusyReason && (
+        <p className="warning-banner" role="status">
+          {audioBusyReason}
+        </p>
+      )}
 
       {!browserOnline && support.supported && (
         <p className="warning-banner" role="status">
-          Browser network hint is offline — live cloud speech recognition may fail. Use bundled
-          sample clips or typed entry below (100% offline).
+          {t.offlineWarning}
         </p>
       )}
 
       {interimText.length > 0 && (
         <div className="interim-box" role="status" aria-live="polite">
-          <span className="interim-label">Interim Speech (not yet finalized or parsed):</span>{' '}
+          <span className="interim-label">{t.interimLabel}</span>{' '}
           <span>&ldquo;{interimText}&rdquo;</span>
         </div>
       )}

@@ -1,3 +1,15 @@
+import {
+  AGE_MONTHS_MAX,
+  AGE_YEARS_MAX,
+  CHILD_NAME_MAX_LENGTH,
+  HEIGHT_CM_MAX,
+  isValidUuidV4,
+  parseStrictUtcMs,
+  RAW_TRANSCRIPT_MAX_LENGTH,
+  toCanonicalAgeMonths,
+  UUID_V4_PATTERN,
+  WEIGHT_KG_MAX
+} from '../../server/validation/syncValidation';
 import type {
   AgeUnit,
   FieldValidationErrors,
@@ -5,12 +17,18 @@ import type {
   GrowthFormValues
 } from '../types/growth';
 
-export const CHILD_NAME_MAX_LENGTH = 80;
-export const RAW_TRANSCRIPT_MAX_LENGTH = 2000;
-export const AGE_MONTHS_MAX = 240;
-export const AGE_YEARS_MAX = 20;
-export const WEIGHT_KG_MAX = 100;
-export const HEIGHT_CM_MAX = 220;
+export {
+  AGE_MONTHS_MAX,
+  AGE_YEARS_MAX,
+  CHILD_NAME_MAX_LENGTH,
+  HEIGHT_CM_MAX,
+  isValidUuidV4,
+  parseStrictUtcMs,
+  RAW_TRANSCRIPT_MAX_LENGTH,
+  toCanonicalAgeMonths,
+  UUID_V4_PATTERN,
+  WEIGHT_KG_MAX
+};
 
 const POSITIVE_DECIMAL_PATTERN = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
 
@@ -105,57 +123,6 @@ export function validateChildName(raw: string): ValidationResult<string> {
     };
   }
   return { ok: true, value: trimmed };
-}
-
-/**
- * Converts age input value and unit ('years' | 'months') into canonical ageMonths per SPEC.md.
- */
-export function toCanonicalAgeMonths(
-  ageInputValue: number,
-  ageInputUnit: AgeUnit
-): ValidationResult<number> {
-  if (!Number.isFinite(ageInputValue) || ageInputValue <= 0) {
-    return { ok: false, missing: false, error: 'Age must be greater than 0.' };
-  }
-
-  if (ageInputUnit === 'months') {
-    if (ageInputValue > AGE_MONTHS_MAX) {
-      return {
-        ok: false,
-        missing: false,
-        error: `Age in months must be ${AGE_MONTHS_MAX} or less.`
-      };
-    }
-
-    const ageMonths = Math.round(ageInputValue * 10) / 10;
-    if (ageMonths <= 0 || ageMonths > AGE_MONTHS_MAX) {
-      return {
-        ok: false,
-        missing: false,
-        error: `Age in months must round to between 0.1 and ${AGE_MONTHS_MAX} months.`
-      };
-    }
-    return { ok: true, value: ageMonths };
-  }
-
-  if (ageInputValue > AGE_YEARS_MAX) {
-    return {
-      ok: false,
-      missing: false,
-      error: `Age in years must be ${AGE_YEARS_MAX} or less (max ${AGE_MONTHS_MAX} months).`
-    };
-  }
-
-  const ageMonths = Math.round(ageInputValue * 12);
-  if (ageMonths < 1 || ageMonths > AGE_MONTHS_MAX) {
-    return {
-      ok: false,
-      missing: false,
-      error: `Age in years must convert to between 1 and ${AGE_MONTHS_MAX} months.`
-    };
-  }
-
-  return { ok: true, value: ageMonths };
 }
 
 export function validateAgeInput(

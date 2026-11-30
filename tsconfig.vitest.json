@@ -4,6 +4,7 @@
     "lib": ["ES2022", "DOM"],
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "esModuleInterop": true,
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
     "strict": true,
@@ -13,13 +14,24 @@
     "noFallthroughCasesInSwitch": true
   },
   "include": [
+    "server/**/*.ts",
     "src/types/**/*.ts",
     "src/utils/**/*.ts",
     "src/parser/**/*.ts",
     "src/voice/**/*.ts",
+    "src/storage/**/*.ts",
+    "src/screening/**/*.ts",
+    "src/export/**/*.ts",
     "src/state/**/*.ts",
     "tests/m2.*.test.ts",
     "tests/m3.*.test.ts",
+    "tests/m4.*.test.ts",
+    "tests/m5.*.test.ts",
+    "tests/m6.*.test.ts",
+    "tests/m7.*.test.ts",
+    "tests/m8.*.test.ts",
+    "tests/m9.*.test.ts",
+    "tests/m11.*.test.ts",
     "vitest.config.mts"
   ]
 }

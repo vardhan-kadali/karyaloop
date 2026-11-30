@@ -1,19 +1,23 @@
+import type { AppUiTranslations } from '../i18n/translations';
 import type { SampleVoiceClip } from '../types/growth';
 import { SAMPLE_VOICE_CLIPS } from '../voice/sampleClips';
 
 interface SampleVoiceClipsProps {
   onUseClip: (clip: SampleVoiceClip) => void;
+  disabled?: boolean;
+  t: AppUiTranslations['samples'];
 }
 
-export function SampleVoiceClips({ onUseClip }: SampleVoiceClipsProps) {
+export function SampleVoiceClips({
+  onUseClip,
+  disabled = false,
+  t
+}: SampleVoiceClipsProps) {
   return (
-    <div className="sample-clips-section" aria-label="Sample Voice Clips">
+    <div className="sample-clips-section" aria-label={t.heading}>
       <div className="sample-header">
-        <h3>Offline Sample Voice Clips (Demo Fallback)</h3>
-        <p className="field-hint">
-          Play synthesized audio clips locally and tap <strong>Use Transcript</strong> to test
-          Telugu, Hindi, or English parsing without a microphone.
-        </p>
+        <h3>{t.heading}</h3>
+        <p className="field-hint">{t.hint}</p>
       </div>
 
       <ul className="sample-list">
@@ -29,9 +33,9 @@ export function SampleVoiceClips({ onUseClip }: SampleVoiceClipsProps) {
               preload="metadata"
               className="sample-audio"
               src={clip.audioUrl}
-              aria-label={`Play ${clip.label}`}
+              aria-label={clip.label}
             >
-              Your browser does not support audio playback.
+              {t.unsupportedAudio}
             </audio>
 
             <p className="sample-transcript">&ldquo;{clip.transcript}&rdquo;</p>
@@ -40,9 +44,10 @@ export function SampleVoiceClips({ onUseClip }: SampleVoiceClipsProps) {
             <button
               type="button"
               className="btn-secondary sample-use-btn"
+              disabled={disabled}
               onClick={() => onUseClip(clip)}
             >
-              Use Transcript
+              {t.useTranscriptBtn}
             </button>
           </li>
         ))}

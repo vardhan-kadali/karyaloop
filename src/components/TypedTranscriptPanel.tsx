@@ -1,79 +1,111 @@
+import type { AppUiTranslations } from '../i18n/translations';
 import type {
   AppLanguage,
+  HealthPayload,
+  LlmSuggestionMeta,
   ParsedGrowthFields,
   SampleVoiceClip
 } from '../types/growth';
 import { RAW_TRANSCRIPT_MAX_LENGTH } from '../utils/growthValidation';
 import { SampleVoiceClips } from './SampleVoiceClips';
+import type { ApiReachability } from './SystemReadinessCard';
 import { VoiceInputControls } from './VoiceInputControls';
 
 interface TypedTranscriptPanelProps {
   language: AppLanguage;
   draftId: string;
   browserOnline: boolean;
+  apiStatus: ApiReachability;
+  health: HealthPayload | null;
   rawTranscript: string;
   transcriptError?: string;
   transcriptSubmitted: boolean;
   parsedResult: ParsedGrowthFields | null;
+  llmSuggestionMeta: LlmSuggestionMeta | null;
   extractionConflicts: string[];
+  isAiExtracting: boolean;
+  aiExtractNotice: string | null;
+  aiExtractError: string | null;
+  disabled?: boolean;
+  t: AppUiTranslations['transcript'];
+  voiceT: AppUiTranslations['voice'];
+  samplesT: AppUiTranslations['samples'];
   onLanguageChange: (language: AppLanguage) => void;
   onTranscriptChange: (rawTranscript: string) => void;
   onExtractFields: () => void;
+  onExtractWithAi: () => void;
   onFinalVoiceTranscript: (spokenTranscript: string) => void;
   onUseSampleClip: (clip: SampleVoiceClip) => void;
 }
 
-const LANGUAGE_OPTIONS: ReadonlyArray<{ code: AppLanguage; label: string }> = [
-  { code: 'en', label: 'English (en-IN)' },
-  { code: 'te', label: 'Telugu (te-IN)' },
-  { code: 'hi', label: 'Hindi (hi-IN)' }
-];
+const LANGUAGE_CODES: ReadonlyArray<AppLanguage> = ['en', 'te', 'hi'];
 
 export function TypedTranscriptPanel({
   language,
   draftId,
   browserOnline,
+  apiStatus,
+  health,
   rawTranscript,
   transcriptError,
   transcriptSubmitted,
   parsedResult,
+  llmSuggestionMeta,
   extractionConflicts,
+  isAiExtracting,
+  aiExtractNotice,
+  aiExtractError,
+  disabled = false,
+  t,
+  voiceT,
+  samplesT,
   onLanguageChange,
   onTranscriptChange,
   onExtractFields,
+  onExtractWithAi,
   onFinalVoiceTranscript,
   onUseSampleClip
 }: TypedTranscriptPanelProps) {
   const isOverLimit = rawTranscript.length > RAW_TRANSCRIPT_MAX_LENGTH;
   const extractedCount = parsedResult ? 4 - parsedResult.missingFields.length : 0;
+  const isAiSuggestion = parsedResult?.parserSource === 'llm_optional';
+
+  const llmConfigured = Boolean(health?.llm.configured);
+  const llmStatusBadge =
+    health === null
+      ? apiStatus === 'checking'
+        ? '...'
+        : 'key not set / offline'
+      : llmConfigured
+        ? llmSuggestionMeta
+          ? `${llmSuggestionMeta.provider} (${llmSuggestionMeta.model})`
+          : t.aiConfiguredNotice
+        : 'key not set';
 
   return (
     <section className="card-panel" aria-labelledby="typed-transcript-heading">
       <div className="panel-header">
-        <h2 id="typed-transcript-heading">1. Voice, Sample Clips &amp; Typed Note</h2>
-        <span className="mode-badge">M3 Voice + Offline Parser</span>
+        <h2 id="typed-transcript-heading">{t.heading}</h2>
+        <span className="mode-badge">{t.modeBadge}</span>
       </div>
 
-      <p className="panel-hint">
-        Select Telugu, Hindi, or English and dictate via browser microphone, play an offline
-        sample clip, or type directly below. Parsing stays 100% local and lands in{' '}
-        <code>needs_review</code>.
-      </p>
+      <p className="panel-hint">{t.hint}</p>
 
       <fieldset className="field-fieldset">
-        <legend>Voice Locale &amp; Draft Language</legend>
-        <div className="segmented-row" role="group" aria-label="Select voice and entry language">
-          {LANGUAGE_OPTIONS.map((opt) => {
-            const active = language === opt.code;
+        <legend>{t.voiceLocaleLegend}</legend>
+        <div className="segmented-row" role="group" aria-label={t.voiceLocaleAria}>
+          {LANGUAGE_CODES.map((code) => {
+            const active = language === code;
             return (
               <button
-                key={opt.code}
+                key={code}
                 type="button"
                 className={`toggle-pill ${active ? 'toggle-pill-active' : ''}`}
+                disabled={disabled}
                 aria-pressed={active}
-                onClick={() => onLanguageChange(opt.code)}
+                onClick={() => onLanguageChange(code)}
               >
-                {opt.label}
+                {t.languageOptions[code]}
               </button>
             );
           })}
@@ -84,18 +116,21 @@ export function TypedTranscriptPanel({
         language={language}
         draftId={draftId}
         browserOnline={browserOnline}
+        disabled={disabled}
+        t={voiceT}
         onFinalVoiceTranscript={onFinalVoiceTranscript}
       />
 
       <div className="field-group">
-        <label htmlFor="raw-transcript-input">Transcript / Typed Note (Offline Fallback)</label>
+        <label htmlFor="raw-transcript-input">{t.inputLabel}</label>
         <textarea
           id="raw-transcript-input"
           className={`text-input textarea-input ${transcriptError ? 'input-invalid' : ''}`}
           rows={3}
+          disabled={disabled}
           value={rawTranscript}
           onChange={(event) => onTranscriptChange(event.target.value)}
-          placeholder="Speak above or type here: Demo Ananya రెండున్నర years పదకొండున్నర kg నూట ఇరవై cm"
+          placeholder={t.placeholder}
           aria-invalid={Boolean(transcriptError)}
           aria-describedby={
             transcriptError ? 'transcript-counter transcript-error' : 'transcript-counter'
@@ -106,7 +141,7 @@ export function TypedTranscriptPanel({
             id="transcript-counter"
             className={`char-counter ${isOverLimit ? 'status-err' : ''}`}
           >
-            {rawTranscript.length} / {RAW_TRANSCRIPT_MAX_LENGTH} characters
+            {rawTranscript.length} / {RAW_TRANSCRIPT_MAX_LENGTH} {t.charactersLabel}
           </span>
         </div>
         {transcriptError && (
@@ -117,33 +152,90 @@ export function TypedTranscriptPanel({
       </div>
 
       <div className="action-row">
-        <button type="button" className="btn-secondary" onClick={onExtractFields}>
-          Extract Fields
+        <button
+          type="button"
+          className="btn-primary"
+          disabled={disabled}
+          onClick={onExtractFields}
+        >
+          {t.extractOfflineBtn}
+        </button>
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={disabled || isAiExtracting}
+          onClick={onExtractWithAi}
+        >
+          {isAiExtracting ? t.extractAiLoadingBtn : t.extractAiBtn}
         </button>
       </div>
 
+      <div className="ai-status-box" role="status" aria-live="polite">
+        <span className="ai-status-line">
+          <strong>{t.aiStatusPrefix}</strong>{' '}
+          <span className={llmConfigured ? 'status-ok' : 'status-warn'}>
+            {llmStatusBadge}
+          </span>
+        </span>
+        <p className="field-hint">
+          {health === null && apiStatus === 'unreachable'
+            ? t.aiOfflineNotice
+            : !llmConfigured
+              ? t.aiKeyNotSetNotice
+              : t.aiConfiguredNotice}
+        </p>
+      </div>
+
+      {aiExtractError && (
+        <p className="warning-banner" role="alert">
+          {aiExtractError}
+        </p>
+      )}
+
+      {aiExtractNotice && !aiExtractError && (
+        <p className="info-banner" role="status" aria-live="polite">
+          {aiExtractNotice}
+        </p>
+      )}
+
       {transcriptSubmitted && !transcriptError && parsedResult && (
-        <div className="info-banner" role="status" aria-live="polite">
+        <div
+          className={isAiSuggestion ? 'ai-suggestion-banner' : 'info-banner'}
+          role="status"
+          aria-live="polite"
+        >
+          {isAiSuggestion && (
+            <p className="ai-suggestion-header">
+              <strong>{t.aiSuggestionTitle}</strong>
+              {llmSuggestionMeta && (
+                <span className="mode-badge">
+                  {llmSuggestionMeta.provider} &middot; {llmSuggestionMeta.model}
+                </span>
+              )}
+            </p>
+          )}
           <strong>
-            Extracted {extractedCount}/4 fields ({parsedResult.detectedLanguage}, confidence:{' '}
-            {parsedResult.confidence}) — review below before staging.
+            {extractedCount}/4 ({parsedResult.detectedLanguage}, {parsedResult.confidence}){' '}
+            {t.extractedSummarySuffix}
           </strong>
+          {isAiSuggestion && <p className="banner-subtext">{t.aiSuggestionNote}</p>}
           {parsedResult.unassignedNumbers.length > 0 && (
             <p className="banner-subtext">
-              Unassigned numbers (never auto-assigned):{' '}
+              {t.unassignedPrefix}{' '}
               <strong>{parsedResult.unassignedNumbers.join(', ')}</strong>
             </p>
           )}
           {extractionConflicts.length > 0 && (
-            <p className="banner-subtext">
-              Existing manual edits were preserved where parser output conflicted; verify fields
-              below.
-            </p>
+            <p className="banner-subtext">{t.conflictsNotice}</p>
           )}
         </div>
       )}
 
-      <SampleVoiceClips onUseClip={onUseSampleClip} />
+      <SampleVoiceClips
+        onUseClip={onUseSampleClip}
+        disabled={disabled}
+        t={samplesT}
+      />
     </section>
   );
 }

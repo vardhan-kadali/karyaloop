@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="KaryaLoop icon">
+  <rect width="512" height="512" rx="112" fill="#0d5c4d" />
+  <circle cx="256" cy="256" r="184" fill="#137563" />
+  <g fill="#f4f7f9">
+    <rect x="148" y="216" width="28" height="80" rx="14" />
+    <rect x="196" y="168" width="28" height="176" rx="14" />
+    <rect x="244" y="132" width="28" height="248" rx="14" />
+    <rect x="292" y="168" width="28" height="176" rx="14" />
+    <rect x="340" y="216" width="28" height="80" rx="14" />
+  </g>
+</svg>

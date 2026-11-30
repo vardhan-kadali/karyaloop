@@ -1,6 +1,5 @@
-import express, { Request, Response } from 'express';
-import fs from 'node:fs';
-import path from 'node:path';
+import { createApp } from './app';
+import { getDefaultRecordStore } from './store/recordStore';
 
 const portRaw = Number(process.env.PORT ?? 3000);
 const port = Number.isInteger(portRaw) && portRaw > 0 && portRaw <= 65535 ? portRaw : 3000;
@@ -10,57 +9,8 @@ const isProdStatic =
   process.argv.includes('--prod') ||
   (process.env.NODE_ENV === 'production' && !process.argv.includes('--dev'));
 
-const app = express();
-app.use(express.json());
-
-app.get('/api/health', (_req: Request, res: Response) => {
-  const hasLlmKey = Boolean(process.env.LLM_API_KEY?.trim());
-  res.status(200).json({
-    status: 'ok',
-    service: 'karyaloop',
-    timestamp: new Date().toISOString(),
-    storage: {
-      type: 'json-file',
-      ready: false,
-      recordCount: 0
-    },
-    llm: {
-      configured: hasLlmKey,
-      status: hasLlmKey ? 'configured' : 'key not set'
-    }
-  });
-});
-
-app.use('/api', (_req: Request, res: Response) => {
-  res.status(404).json({
-    error: 'NOT_FOUND',
-    message: 'API route not found.'
-  });
-});
-
-if (isProdStatic) {
-  const distDir = path.resolve(__dirname, '../dist');
-  const indexHtmlPath = path.join(distDir, 'index.html');
-
-  if (!fs.existsSync(indexHtmlPath)) {
-    throw new Error(
-      `Missing production frontend build at ${indexHtmlPath}. Run "npm run build" first.`
-    );
-  }
-
-  app.use(express.static(distDir));
-  app.get('*', (_req: Request, res: Response) => {
-    res.sendFile(indexHtmlPath);
-  });
-} else {
-  app.use((_req: Request, res: Response) => {
-    res.status(404).json({
-      error: 'DEV_API_ONLY',
-      message:
-        'Express is running in API-only development mode; open Vite dev server at http://localhost:5173.'
-    });
-  });
-}
+const store = getDefaultRecordStore();
+const app = createApp({ store, isProdStatic });
 
 const onListening = () => {
   const modeLabel = isProdStatic ? 'production (static + API)' : 'development (API-only)';
@@ -68,8 +18,61 @@ const onListening = () => {
   console.log(`KaryaLoop server listening on http://${displayHost}:${port} [${modeLabel}]`);
 };
 
-if (host) {
-  app.listen(port, host, onListening);
-} else {
-  app.listen(port, onListening);
+const server = host
+  ? app.listen(port, host, onListening)
+  : app.listen(port, onListening);
+
+server.on('error', (err) => {
+  console.error('KaryaLoop server startup error:', err);
+  process.exit(1);
+});
+
+let isShuttingDown = false;
+
+function handleShutdown(signal: NodeJS.Signals): void {
+  if (isShuttingDown) {
+    return;
+  }
+  isShuttingDown = true;
+  console.log(`Received ${signal}; shutting down KaryaLoop server gracefully...`);
+
+  const forceTimer = setTimeout(() => {
+    console.error('Graceful shutdown timed out; exiting process.');
+    process.exit(1);
+  }, 10000);
+  forceTimer.unref();
+
+  server.close((err) => {
+    const finalizeShutdown = async (): Promise<void> => {
+      let storeCloseError: unknown = null;
+      try {
+        if (store.close) {
+          await store.close();
+        }
+      } catch (closeErr) {
+        storeCloseError = closeErr;
+        console.error('Error closing KaryaLoop record store:', closeErr);
+      } finally {
+        clearTimeout(forceTimer);
+      }
+
+      if (err) {
+        console.error('Error closing KaryaLoop HTTP server:', err);
+        process.exit(1);
+        return;
+      }
+
+      if (storeCloseError) {
+        process.exit(1);
+        return;
+      }
+
+      process.exit(0);
+    };
+
+    void finalizeShutdown();
+  });
 }
+
+process.on('SIGINT', () => handleShutdown('SIGINT'));
+process.on('SIGTERM', () => handleShutdown('SIGTERM'));

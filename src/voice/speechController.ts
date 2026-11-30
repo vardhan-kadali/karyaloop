@@ -24,6 +24,10 @@ export const VOICE_LOCALE_LABELS: Record<AppLanguage, string> = {
   hi: 'Hindi (hi-IN)'
 };
 
+export const DEFAULT_STOP_WATCHDOG_MS = 2000;
+export const DEFAULT_RESTART_DELAY_MS = 150;
+export const DEFAULT_MAX_EMPTY_RESTARTS = 3;
+
 export interface VoiceSupportInfo {
   supported: boolean;
   constructor: SpeechRecognitionConstructor | null;
@@ -49,6 +53,12 @@ export interface VoiceSessionCallbacks {
 export interface VoiceSessionHandle {
   stop: () => void;
   abort: () => void;
+}
+
+export interface SpeechSessionOptions {
+  stopWatchdogMs?: number;
+  restartDelayMs?: number;
+  maxConsecutiveEmptyRestarts?: number;
 }
 
 export function getVoiceLocale(language: AppLanguage): VoiceLocaleCode {
@@ -183,6 +193,46 @@ function normalizeForComparison(text: string): string {
 }
 
 /**
+ * Extracts only the un-emitted suffix when a restarted attempt replays previous session chunks,
+ * without stripping legitimate short tokens spoken intentionally across distinct turns.
+ */
+function deduplicateRestartChunk(
+  logicalSessionCommitted: string,
+  lastAttemptCommitted: string,
+  incoming: string
+): string {
+  const cleanIncoming = incoming.replace(/\s+/g, ' ').trim();
+  if (cleanIncoming.length === 0) {
+    return '';
+  }
+
+  const normIncoming = normalizeForComparison(cleanIncoming);
+  const normSession = normalizeForComparison(logicalSessionCommitted);
+  const normLastAttempt = normalizeForComparison(lastAttemptCommitted);
+
+  if (
+    (normSession.length > 0 &&
+      (normSession === normIncoming || normSession.endsWith(` ${normIncoming}`))) ||
+    (normLastAttempt.length > 0 &&
+      (normLastAttempt === normIncoming || normLastAttempt.endsWith(` ${normIncoming}`)))
+  ) {
+    return '';
+  }
+
+  if (normSession.length > 0 && normIncoming.startsWith(`${normSession} `)) {
+    const collapsedSession = logicalSessionCommitted.replace(/\s+/g, ' ').trim();
+    return cleanIncoming.slice(collapsedSession.length).trim();
+  }
+
+  if (normLastAttempt.length > 0 && normIncoming.startsWith(`${normLastAttempt} `)) {
+    const collapsedLast = lastAttemptCommitted.replace(/\s+/g, ' ').trim();
+    return cleanIncoming.slice(collapsedLast.length).trim();
+  }
+
+  return cleanIncoming;
+}
+
+/**
  * Safely appends finalized voice transcript to existing text, separated by a single space.
  * Prevents duplicate appending when Web Speech emits repeated chunks or cumulative prefixes.
  */
@@ -225,7 +275,7 @@ export function mergeSpokenTranscript(
 }
 
 /**
- * Tracks SpeechRecognitionResultList indices inside a single session to deduplicate
+ * Tracks SpeechRecognitionResultList indices inside a single session attempt to deduplicate
  * cumulative Android/Chrome final emissions and separate interim hypotheses.
  */
 export class SpeechResultTracker {
@@ -279,22 +329,53 @@ export class SpeechResultTracker {
   }
 }
 
+function cleanupRecognitionListeners(recognition: SpeechRecognitionLike | null): void {
+  if (!recognition) {
+    return;
+  }
+  recognition.onstart = null;
+  recognition.onend = null;
+  recognition.onresult = null;
+  recognition.onerror = null;
+}
+
 export function startSpeechSession(
   ConstructorFn: SpeechRecognitionConstructor,
   language: AppLanguage,
   callbacks: VoiceSessionCallbacks,
-  stopWatchdogMs = 2000
+  optionsOrWatchdogMs: number | SpeechSessionOptions = {}
 ): VoiceSessionHandle {
-  const recognition: SpeechRecognitionLike = new ConstructorFn();
-  recognition.lang = getVoiceLocale(language);
-  recognition.continuous = false;
-  recognition.interimResults = true;
-  recognition.maxAlternatives = 1;
+  const options: SpeechSessionOptions =
+    typeof optionsOrWatchdogMs === 'number'
+      ? { stopWatchdogMs: optionsOrWatchdogMs }
+      : optionsOrWatchdogMs;
 
-  const tracker = new SpeechResultTracker();
-  let ended = false;
-  let hasTerminalError = false;
+  const stopWatchdogMs = options.stopWatchdogMs ?? DEFAULT_STOP_WATCHDOG_MS;
+  const restartDelayMs = options.restartDelayMs ?? DEFAULT_RESTART_DELAY_MS;
+  const maxConsecutiveEmptyRestarts =
+    options.maxConsecutiveEmptyRestarts ?? DEFAULT_MAX_EMPTY_RESTARTS;
+
+  let disposed = false;
+  let manualStopRequested = false;
+  let terminalErrorOccurred = false;
+  let hasEnteredListening = false;
+  let activeAttemptId = 0;
+  let currentRecognition: SpeechRecognitionLike | null = null;
+  let restartTimer: ReturnType<typeof setTimeout> | null = null;
   let stopTimer: ReturnType<typeof setTimeout> | null = null;
+  let consecutiveEmptyAttempts = 0;
+  let lastRecoverableErrorType: 'no-speech' | 'aborted' | null = null;
+
+  // Logical session history preserved across unexpected browser restarts
+  let logicalSessionCommitted = '';
+  let lastAttemptCommitted = '';
+
+  const clearRestartTimer = () => {
+    if (restartTimer !== null) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+  };
 
   const clearStopTimer = () => {
     if (stopTimer !== null) {
@@ -303,111 +384,269 @@ export function startSpeechSession(
     }
   };
 
-  const cleanupListeners = () => {
-    recognition.onstart = null;
-    recognition.onend = null;
-    recognition.onresult = null;
-    recognition.onerror = null;
-  };
-
-  recognition.onstart = () => {
-    if (ended) {
+  const launchAttempt = (isRestart: boolean) => {
+    if (disposed || manualStopRequested || terminalErrorOccurred) {
       return;
     }
-    callbacks.onStatusChange('listening');
+
+    const attemptId = ++activeAttemptId;
+    const recognition: SpeechRecognitionLike = new ConstructorFn();
+    recognition.lang = getVoiceLocale(language);
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    currentRecognition = recognition;
+
+    const tracker = new SpeechResultTracker();
+    let attemptEnded = false;
+    let attemptSawSpeechResult = false;
+    let attemptSawRecoverableIssue = false;
+    let attemptFinalText = '';
+    let firstEmissionInAttempt = true;
+
+    const isStaleAttempt = () =>
+      disposed || attemptEnded || attemptId !== activeAttemptId;
+
+    recognition.onstart = () => {
+      if (isStaleAttempt() || manualStopRequested) {
+        return;
+      }
+      if (!hasEnteredListening) {
+        hasEnteredListening = true;
+        callbacks.onStatusChange('listening');
+      }
+    };
+
+    recognition.onresult = (event) => {
+      if (isStaleAttempt() || manualStopRequested) {
+        return;
+      }
+      const { finalDelta, interimText } = tracker.processEvent(event);
+
+      if (finalDelta.length > 0 || interimText.length > 0) {
+        attemptSawSpeechResult = true;
+        attemptSawRecoverableIssue = false;
+        consecutiveEmptyAttempts = 0;
+        lastRecoverableErrorType = null;
+      }
+
+      callbacks.onInterimTranscript(interimText);
+
+      if (finalDelta.length > 0) {
+        let deltaToEmit = finalDelta;
+        if (isRestart && firstEmissionInAttempt) {
+          deltaToEmit = deduplicateRestartChunk(
+            logicalSessionCommitted,
+            lastAttemptCommitted,
+            finalDelta
+          );
+        }
+        firstEmissionInAttempt = false;
+
+        attemptFinalText = mergeSpokenTranscript(attemptFinalText, finalDelta);
+        if (deltaToEmit.length > 0) {
+          logicalSessionCommitted = mergeSpokenTranscript(
+            logicalSessionCommitted,
+            deltaToEmit
+          );
+          callbacks.onFinalTranscript(deltaToEmit);
+        }
+      }
+    };
+
+    recognition.onerror = (event) => {
+      if (isStaleAttempt()) {
+        return;
+      }
+
+      // Browser-emitted 'aborted' during explicit Stop Mic / abort is expected
+      if (event.error === 'aborted' && (manualStopRequested || disposed)) {
+        return;
+      }
+
+      // Treat mid-dictation no-speech / transient browser abort as recoverable up to circuit limit
+      if (event.error === 'no-speech' || event.error === 'aborted') {
+        attemptSawRecoverableIssue = true;
+        lastRecoverableErrorType = event.error;
+        callbacks.onInterimTranscript('');
+        return;
+      }
+
+      // Genuine terminal failures: never restart or swallow
+      terminalErrorOccurred = true;
+      attemptEnded = true;
+      disposed = true;
+      if (currentRecognition === recognition) {
+        currentRecognition = null;
+      }
+      clearRestartTimer();
+      clearStopTimer();
+      cleanupRecognitionListeners(recognition);
+      callbacks.onInterimTranscript('');
+      callbacks.onError(mapSpeechError(event));
+    };
+
+    recognition.onend = () => {
+      if (isStaleAttempt()) {
+        return;
+      }
+
+      attemptEnded = true;
+      if (currentRecognition === recognition) {
+        currentRecognition = null;
+      }
+      clearStopTimer();
+      cleanupRecognitionListeners(recognition);
+      callbacks.onInterimTranscript('');
+
+      if (attemptFinalText.length > 0) {
+        lastAttemptCommitted = attemptFinalText;
+      }
+
+      if (terminalErrorOccurred) {
+        disposed = true;
+        return;
+      }
+
+      if (manualStopRequested || disposed) {
+        disposed = true;
+        callbacks.onStatusChange('idle');
+        return;
+      }
+
+      // Unexpected browser termination while user still intends to dictate
+      if (!attemptSawSpeechResult || attemptSawRecoverableIssue) {
+        consecutiveEmptyAttempts += 1;
+      } else {
+        consecutiveEmptyAttempts = 0;
+      }
+
+      if (consecutiveEmptyAttempts >= maxConsecutiveEmptyRestarts) {
+        terminalErrorOccurred = true;
+        disposed = true;
+        const isNoSpeechLimit = lastRecoverableErrorType === 'no-speech';
+        callbacks.onError({
+          code: isNoSpeechLimit ? 'NO_SPEECH' : 'UNKNOWN_ERROR',
+          status: 'error',
+          ignored: false,
+          message: isNoSpeechLimit
+            ? 'Microphone stopped after repeated pauses with no speech detected. Tap Start Mic when ready to speak, or type manually below.'
+            : 'Microphone stopped unexpectedly multiple times without capturing speech. Tap Start Mic to try again, or use typed input/samples below.'
+        });
+        return;
+      }
+
+      clearRestartTimer();
+      restartTimer = setTimeout(() => {
+        restartTimer = null;
+        if (disposed || manualStopRequested || terminalErrorOccurred) {
+          return;
+        }
+        launchAttempt(true);
+      }, restartDelayMs);
+    };
+
+    if (!isRestart && !hasEnteredListening) {
+      callbacks.onStatusChange('starting');
+    }
+
+    try {
+      recognition.start();
+    } catch (err) {
+      attemptEnded = true;
+      terminalErrorOccurred = true;
+      disposed = true;
+      if (currentRecognition === recognition) {
+        currentRecognition = null;
+      }
+      clearRestartTimer();
+      clearStopTimer();
+      cleanupRecognitionListeners(recognition);
+      callbacks.onInterimTranscript('');
+
+      const errName = err instanceof Error ? err.name : '';
+      const errMessage =
+        err instanceof Error ? err.message : 'Unable to start voice recognition';
+      const isPermissionErr =
+        errName === 'NotAllowedError' || errName === 'SecurityError';
+      callbacks.onError({
+        code: isPermissionErr ? 'PERMISSION_DENIED' : 'START_FAILED',
+        status: isPermissionErr ? 'permission_denied' : 'error',
+        ignored: false,
+        message: isPermissionErr
+          ? 'Microphone access was denied by browser policy. Allow Microphone in site settings and retry, or use typed input below.'
+          : `Could not start microphone (${errMessage}). Use typed entry below.`
+      });
+    }
   };
 
-  recognition.onresult = (event) => {
-    if (ended) {
-      return;
-    }
-    const { finalDelta, interimText } = tracker.processEvent(event);
-    callbacks.onInterimTranscript(interimText);
-    if (finalDelta.length > 0) {
-      callbacks.onFinalTranscript(finalDelta);
-    }
-  };
-
-  recognition.onerror = (event) => {
-    if (ended) {
-      return;
-    }
-    const details = mapSpeechError(event);
-    if (details.ignored) {
-      return;
-    }
-    hasTerminalError = true;
-    clearStopTimer();
-    callbacks.onInterimTranscript('');
-    callbacks.onError(details);
-  };
-
-  recognition.onend = () => {
-    if (ended) {
-      return;
-    }
-    ended = true;
-    clearStopTimer();
-    cleanupListeners();
-    callbacks.onInterimTranscript('');
-    if (!hasTerminalError) {
-      callbacks.onStatusChange('idle');
-    }
-  };
-
-  callbacks.onStatusChange('starting');
-
-  try {
-    recognition.start();
-  } catch (err) {
-    ended = true;
-    cleanupListeners();
-    const errName = err instanceof Error ? err.name : '';
-    const errMessage = err instanceof Error ? err.message : 'Unable to start voice recognition';
-    const isPermissionErr = errName === 'NotAllowedError' || errName === 'SecurityError';
-    callbacks.onError({
-      code: isPermissionErr ? 'PERMISSION_DENIED' : 'START_FAILED',
-      status: isPermissionErr ? 'permission_denied' : 'error',
-      ignored: false,
-      message: isPermissionErr
-        ? 'Microphone access was denied by browser policy. Allow Microphone in site settings and retry, or use typed input below.'
-        : `Could not start microphone (${errMessage}). Use typed entry below.`
-    });
-  }
+  launchAttempt(false);
 
   return {
     stop: () => {
-      if (ended) {
+      if (disposed || manualStopRequested) {
         return;
       }
+      manualStopRequested = true;
+      clearRestartTimer();
+
+      const activeRec = currentRecognition;
+      if (!activeRec) {
+        // Stopped cleanly during the 150ms restart gap
+        disposed = true;
+        activeAttemptId += 1;
+        callbacks.onInterimTranscript('');
+        if (!terminalErrorOccurred) {
+          callbacks.onStatusChange('idle');
+        }
+        return;
+      }
+
       callbacks.onStatusChange('stopping');
       try {
-        recognition.stop();
+        activeRec.stop();
       } catch {
-        // Ignore stop calls after recognition already transitioned
+        // Ignore stop calls if recognition already ended
       }
+
       clearStopTimer();
       stopTimer = setTimeout(() => {
-        if (!ended) {
-          ended = true;
-          cleanupListeners();
+        stopTimer = null;
+        if (!disposed) {
+          disposed = true;
+          activeAttemptId += 1;
+          cleanupRecognitionListeners(activeRec);
+          if (currentRecognition === activeRec) {
+            currentRecognition = null;
+          }
+          try {
+            activeRec.abort();
+          } catch {
+            // Safe best-effort cleanup if stop hung
+          }
           callbacks.onInterimTranscript('');
-          if (!hasTerminalError) {
+          if (!terminalErrorOccurred) {
             callbacks.onStatusChange('idle');
           }
         }
       }, stopWatchdogMs);
     },
     abort: () => {
-      if (ended) {
+      if (disposed) {
         return;
       }
-      ended = true;
+      disposed = true;
+      manualStopRequested = true;
+      activeAttemptId += 1;
+      clearRestartTimer();
       clearStopTimer();
-      cleanupListeners();
+
+      const activeRec = currentRecognition;
+      currentRecognition = null;
+      cleanupRecognitionListeners(activeRec);
       callbacks.onInterimTranscript('');
       try {
-        recognition.abort();
+        activeRec?.abort();
       } catch {
         // Safe best-effort cleanup on unmount/language change
       }
